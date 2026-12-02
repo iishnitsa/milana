@@ -106,6 +106,23 @@ recreate_agents = False
 cut_wrong_command_history = False
 # False = command marker must start near beginning of message (start_limit=5)
 allow_command_not_at_start = False
+# Situational assessment (optional feature): when ON, assessment instructions are
+# injected into the system section of agent prompts and the reply is trimmed at
+# the --ИТОГ-- delimiter (prep part discarded from processing and history).
+# Dash format on purpose: '!!!name!!!' is reserved for tool commands, dashes do
+# not collide with the command protocol at all.
+situational_assessment = False
+# filled by globalize_language_packet from lang/<lang>/system_texts.py; empty = feature inert
+situational_assessment_instructions = ''
+# executor (Ivan) variant of the same block; chosen by role detection at injection
+ivan_situational_instructions = ''
+# marker word of the language packet ('FINAL' / 'ИТОГ' ...); --ИТОГ---style reply
+# delimiters are matched case-insensitively; 'FINAL' is always accepted as fallback
+final_marker = 'FINAL'
+# optional prompt blocks (settings; see initialize_work)
+oper_anti_loop = True      # "Execution control and dialogue termination" for Milana
+exec_anti_loop = True      # "Solving tasks and switching approaches" for Ivan
+client_messages_note = False  # note about the external client writing mid-dialog
 # filled by globalize_language_packet; fallback to what_is_func_text when empty
 what_is_func_text_not_at_start = ''
 use_old_gigo = True
@@ -1970,12 +1987,68 @@ def _call_completions_with_retry(generation_params):
 
 # ========== ПОЛНАЯ ФУНКЦИЯ ask_model ==========
 
+def _split_final_marker(text):
+    """
+    Situational assessment: split a model reply at the reply delimiter marker
+    (localized per language packet: ---FINAL--- / ---ИТОГ--- / ...).
+    Dash format: '!!!name!!!' is reserved for tool commands, so the reply
+    delimiter uses dashes and never collides with the command protocol.
+    Returns (main, prep):
+      main — text after the marker, goes to normal processing (commands, history);
+      prep — everything up to and including the marker (discarded) or None.
+    The localized word (global `final_marker`) and 'FINAL' are both accepted,
+    case-insensitively; 2-4 dashes (incl. en/em dash) on each side.
+    Missing marker → (original text, None): the reply is never lost, only a
+    diagnostic is logged (safe pass-through, no retries, no loop).
+    Marker present but nothing after it → full original returned (no empty result).
+    """
+    text = text or ''
+    _word = (final_marker or 'FINAL').strip() or 'FINAL'
+    marker_re = re.compile(
+        r'[-–—]{2,4}\s*(?:' + re.escape(_word) + r'|FINAL)\s*[-–—]{2,4}', re.IGNORECASE)
+    _disp = f'--{_word}--'
+    m = marker_re.search(text)
+    if not m:
+        let_log(f"[situational] {_disp} marker not found — full reply passed through")
+        try: send_log_to_ui(f"[situational] {_disp} marker not found — full reply passed through")
+        except Exception: pass
+        return text, None
+    prep = text[:m.end()]
+    main = text[m.end():].strip()
+    if not main:
+        let_log(f"[situational] {_disp} marker present but main part is empty — full reply passed through")
+        try: send_log_to_ui(f"[situational] {_disp} present but nothing after it — full reply passed through")
+        except Exception: pass
+        return text, prep
+    let_log(f"[situational] reply split at {_disp}: prep={len(prep)} chars discarded, main={len(main)} chars passed on")
+    return main, prep
+
+def _apply_final_trim(result):
+    """
+    Situational assessment trim for a finished model reply (see _split_final_marker).
+    Guarantees: the full original reply is written to the persistent log (let_log)
+    and shown in the UI log window before any trimming; the discarded prep part is
+    also shown tagged in the UI; the returned value is only the main part.
+    The trimmed version never overwrites the original in logs/UI.
+    """
+    text = result if result is not None else ''
+    let_log(f"[situational] full original model reply ({len(text)} chars):\n{text}")
+    main, prep = _split_final_marker(text)
+    if prep:
+        try:
+            send_log_to_ui(f"[situational] discarded prep part ({len(prep)} chars):\n{prep}")
+        except Exception:
+            pass
+    return main
+
 # TODO: убрать температуру
 @cacher
-def ask_model(prompt_text, system_prompt: str = None, all_user: bool = False, limit: int = None, temperature: float = 0.6, use_small=None, purpose=None, **extra_params) -> str:
+def ask_model(prompt_text, system_prompt: str = None, all_user: bool = False, limit: int = None, temperature: float = 0.6, use_small=None, purpose=None, situational=None, **extra_params) -> str:
     """
     use_small: True/False force small/large when dual model on; None = auto via purpose.
     purpose: 'agent' | 'cutter' | 'summary' | 'save_emb' | other — routes to small when enabled.
+    situational: situational-assessment mode (inject instructions + trim at !!!FINAL!!!);
+    None = off. Only explicit callers (agent dialogs) pass the global toggle.
     """
     prev_tier = _active_model_tier
     tier = _resolve_model_tier(use_small=use_small, purpose=purpose)
@@ -1987,7 +2060,7 @@ def ask_model(prompt_text, system_prompt: str = None, all_user: bool = False, li
             _activate_model_tier('large')
             tier = 'large'
     try:
-        return _ask_model_impl(prompt_text, system_prompt=system_prompt, all_user=all_user, limit=limit, temperature=temperature, **extra_params)
+        return _ask_model_impl(prompt_text, system_prompt=system_prompt, all_user=all_user, limit=limit, temperature=temperature, situational=situational, **extra_params)
     finally:
         if prev_tier != _active_model_tier and prev_tier in _model_backends:
             try:
@@ -1995,12 +2068,33 @@ def ask_model(prompt_text, system_prompt: str = None, all_user: bool = False, li
             except Exception:
                 pass
 
-def _ask_model_impl(prompt_text, system_prompt: str = None, all_user: bool = False, limit: int = None, temperature: float = 0.6, **extra_params) -> str:
+def _ask_model_impl(prompt_text, system_prompt: str = None, all_user: bool = False, limit: int = None, temperature: float = 0.6, situational=None, **extra_params) -> str:
     let_log(system_prompt)
     let_log(prompt_text)
     let_log(f'ВХОД {len(prompt_text)} токенов tier={_active_model_tier}')
     try: let_log(f'ПРОМПТ {len(system_prompt)} токенов')
     except: pass
+
+    # --- Situational assessment (optional): None/False = legacy behavior ---
+    if situational is None:
+        situational = False
+    situational = bool(situational)
+    if situational and situational_assessment_instructions:
+        # Inject the assessment instructions into the system section of the prompt
+        # (right after the first system role marker, so role parsing keeps working).
+        # Done before translation so the instructions follow the prompt's language.
+        # Executor dialogs (Ivan) get the executor variant of the block.
+        _instr = situational_assessment_instructions
+        if 'AI executor "Ivan"' in (prompt_text or '') and ivan_situational_instructions:
+            _instr = ivan_situational_instructions
+        sr = system_role_text
+        _sr_idx = prompt_text.find(sr) if (prompt_text and sr) else -1
+        if _sr_idx != -1:
+            _sr_end = _sr_idx + len(sr)
+            prompt_text = prompt_text[:_sr_end] + '\n' + _instr + '\n' + prompt_text[_sr_end:]
+        else:
+            prompt_text = _instr + '\n\n' + prompt_text
+        let_log("[situational] assessment instructions injected into system section")
 
     # --- Перевод входных данных, если включен и не local_and_tools_translate ---
     if do_translate and not local_and_tools_translate:
@@ -2056,6 +2150,8 @@ def _ask_model_impl(prompt_text, system_prompt: str = None, all_user: bool = Fal
         if do_translate and not local_and_tools_translate:
             result = translate_text(result, language, from_lang=target_lang)
         send_log_to_ui(result)
+        if situational:
+            result = _apply_final_trim(result)
         return result
     
     if all_user:
@@ -2069,6 +2165,8 @@ def _ask_model_impl(prompt_text, system_prompt: str = None, all_user: bool = Fal
         if do_translate and not local_and_tools_translate:
             result = translate_text(result, language, from_lang=target_lang)
         send_log_to_ui(result)
+        if situational:
+            result = _apply_final_trim(result)
         return result
     
     # --- Определение режима работы на основе do_chat_construct (1, 2, 3) ---
@@ -2086,6 +2184,8 @@ def _ask_model_impl(prompt_text, system_prompt: str = None, all_user: bool = Fal
         if do_translate and not local_and_tools_translate:
             result = translate_text(result, language, from_lang=target_lang)
         send_log_to_ui(result)
+        if situational:
+            result = _apply_final_trim(result)
         return result
     
     elif do_chat_construct and not native_func_call:
@@ -2100,6 +2200,8 @@ def _ask_model_impl(prompt_text, system_prompt: str = None, all_user: bool = Fal
         if do_translate and not local_and_tools_translate:
             result = translate_text(result, language, from_lang=target_lang)
         send_log_to_ui(result)
+        if situational:
+            result = _apply_final_trim(result)
         return result
     
     elif do_chat_construct and native_func_call:
@@ -2161,6 +2263,14 @@ def _ask_model_impl(prompt_text, system_prompt: str = None, all_user: bool = Fal
                 except Exception:
                     pass
                 raise RuntimeError(err)
+
+        if situational and response_content:
+            # Full original (incl. prep + marker) goes to the UI log first; the
+            # synthesized !!!cmd!!!args tool markers below are prepended to the
+            # trimmed main part only.
+            try: send_log_to_ui(response_content)
+            except Exception: pass
+            response_content = _apply_final_trim(response_content)
 
         if tool_calls:
             for tool_call in tool_calls:
@@ -3912,11 +4022,25 @@ def _find_any_markers(text):
     """
     Ищет в тексте все маркеры вида !!!name!!! (с вариациями символов '!' и '¡').
     Возвращает список словарей с ключами: 'start', 'end', 'raw_name'.
+    При включённой ситуационной оценке слово-маркер разделителя ответа
+    (FINAL / ИТОГ / ...) исключается: разделитель теперь в тире-формате
+    (---ИТОГ---), но если модель всё же напишет его с восклицательными знаками,
+    он не должен ловиться как «неизвестная команда» и порождать
+    protocol-warn / зацикливание.
     """
     exclamation_chars = {'!', '¡'}
     pattern = r'[!¡]{1,3}\s*([\w\s]+?)\s*[!¡]{1,3}'
+    _final_words = {'final'}
+    try:
+        _final_words.add((final_marker or '').strip().lower())
+    except Exception:
+        pass
     markers = []
-    for match in re.finditer(pattern, text): markers.append({'start': match.start(), 'end': match.end(), 'raw_name': match.group(1).strip()})
+    for match in re.finditer(pattern, text):
+        raw_name = match.group(1).strip()
+        if situational_assessment and raw_name.lower() in _final_words:
+            continue
+        markers.append({'start': match.start(), 'end': match.end(), 'raw_name': raw_name})
     return markers
 
 def remove_wrong_command_messages():
@@ -4249,7 +4373,7 @@ def agent_func(text, agent_number):
         # Вызываем RAG-конструктор. Он сам найдет системный промпт и всю историю.
         final_prompt_for_model, _ = get_chat_context(sid, talk_prompt)
         # agent generation — purpose=agent (small if small_agent_until_protocol and not escalated)
-        model_reply = ask_model(final_prompt_for_model + you, purpose='agent')
+        model_reply = ask_model(final_prompt_for_model + you, purpose='agent', situational=situational_assessment)
         model_reply = remove_commands_roles(model_reply)
         set_common_save_id()
         vector_id_out = str(get_common_save_id())
@@ -4683,6 +4807,13 @@ def initialize_work(base_dir, chat_id, input_queue, output_queue, log_queue, ses
     global allow_command_not_at_start, give_operator_goal_to_executor
     allow_command_not_at_start = int(settings.get("allow_command_not_at_start", 0)) == 1
     give_operator_goal_to_executor = int(settings.get("give_operator_goal_to_executor", 0)) == 1
+    global situational_assessment, oper_anti_loop, exec_anti_loop, client_messages_note
+    situational_assessment = int(settings.get("situational_assessment", 0)) == 1
+    oper_anti_loop = int(settings.get("oper_anti_loop", 1)) == 1
+    exec_anti_loop = int(settings.get("exec_anti_loop", 1)) == 1
+    client_messages_note = int(settings.get("client_messages_note", 0)) == 1
+    let_log(f"[settings] situational_assessment={situational_assessment} oper_anti_loop={oper_anti_loop} "
+            f"exec_anti_loop={exec_anti_loop} client_messages_note={client_messages_note}")
 
     do_translate = int(settings.get("do_translate", 0)) == 1
     target_lang = settings.get("target_lang", "None")

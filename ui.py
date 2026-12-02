@@ -1463,6 +1463,16 @@ def run_main_app(app_ready_event: multiprocessing.Event):
             db_path = self.db_path
             is_new_db = not Path(db_path).exists()
             self.sql_exec(db_path, "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT, widget_type TEXT DEFAULT 'entry')")
+            # Migration: a settings.db created by an older version (or external
+            # tool) may lack widget_type; then "SELECT key, widget_type" fails,
+            # metadata comes back empty and the chat-settings dialog renders
+            # almost nothing. Add the column non-destructively if missing.
+            try:
+                _cols = [r[1] for r in (self.sql_exec(db_path, "PRAGMA table_info(settings)", fetchall=True) or [])]
+                if _cols and "widget_type" not in _cols:
+                    self.sql_exec(db_path, "ALTER TABLE settings ADD COLUMN widget_type TEXT DEFAULT 'entry'")
+            except Exception as _mig_err:
+                print(f"[settings] widget_type migration failed: {_mig_err}")
             self.sql_exec(db_path, """CREATE TABLE IF NOT EXISTS default_mods (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT, adress TEXT UNIQUE, enabled INTEGER DEFAULT 0, lang TEXT DEFAULT 'en')""")
             self.sql_exec(db_path, """CREATE TABLE IF NOT EXISTS custom_mods (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT, adress TEXT UNIQUE, enabled INTEGER DEFAULT 1, lang TEXT DEFAULT 'en')""")
             # Count existing keys — do NOT silently upgrade old settings.db on every start
@@ -1522,6 +1532,10 @@ def run_main_app(app_ready_event: multiprocessing.Event):
                 "save_emb_dialog": "0",
                 "tools_no_examples": "0",
                 "allow_command_not_at_start": "1",
+                "situational_assessment": "0",
+                "oper_anti_loop": "1",
+                "exec_anti_loop": "1",
+                "client_messages_note": "0",
                 "give_operator_goal_to_executor": "0",
                 "deliver_user_messages": "1",
                 "use_small_model": "0",
@@ -1585,6 +1599,10 @@ def run_main_app(app_ready_event: multiprocessing.Event):
                 "save_emb_dialog": "switch",
                 "tools_no_examples": "switch",
                 "allow_command_not_at_start": "switch",
+                "situational_assessment": "switch",
+                "oper_anti_loop": "switch",
+                "exec_anti_loop": "switch",
+                "client_messages_note": "switch",
                 "give_operator_goal_to_executor": "switch",
                 "deliver_user_messages": "switch",
                 "use_small_model": "switch",
@@ -1638,6 +1656,9 @@ def run_main_app(app_ready_event: multiprocessing.Event):
                 "max_executor_recreates": "entry", "number_of_plan_items": "entry",
                 "librarian_use_web": "switch", "save_emb_dialog": "switch",
                 "tools_no_examples": "switch", "allow_command_not_at_start": "switch",
+                "situational_assessment": "switch",
+                "oper_anti_loop": "switch", "exec_anti_loop": "switch",
+                "client_messages_note": "switch",
                 "give_operator_goal_to_executor": "switch", "deliver_user_messages": "switch",
                 "use_small_model": "switch", "small_for_cutter_only": "switch",
                 "small_agent_until_protocol": "switch", "small_model_type": "entry",
@@ -2124,6 +2145,10 @@ def run_main_app(app_ready_event: multiprocessing.Event):
         'give_all_tools': 'agents',
         'tools_no_examples': 'agents',
         'allow_command_not_at_start': 'agents',
+        'situational_assessment': 'agents',
+        'oper_anti_loop': 'agents',
+        'exec_anti_loop': 'agents',
+        'client_messages_note': 'client',
         'give_operator_goal_to_executor': 'agents',
         'cut_wrong_command_history': 'agents',
         'filter_generations': 'agents',

@@ -38,7 +38,10 @@ from cross_gpt import (
     no_markdown_instruction,
     write_shortly_prompt,
     use_magical_prompt,
-    use_psm,)
+    use_psm,
+    situational_assessment,
+    oper_anti_loop,
+    client_messages_note,)
 
 def find_tuple_by_first_list(data, target_list):
     for list1, list2, obj in data:
@@ -72,8 +75,8 @@ def main(client_task):
             'oper_magical',
             'oper_psm_prompt',
         )
-        main.milana_base_1 = '''You are "Milana", an AI operator. Above you is the CLIENT (human) — they send the original task and receive the final result. You have received a task plan from the client'''
-        main.milana_base_2 = ''' or from a HIGHER-LEVEL AGENT (another operator/dialog above you in the hierarchy). That higher agent may send a refined plan and task instead of the human client. Treat their request as the current authority for this dialog'''
+        main.milana_base_1 = '''You are "Milana", an AI operator. Above you is the CLIENT (human) — they send the original task and receive the final result. You have received a task (and, if provided, a plan) from the client'''
+        main.milana_base_2 = ''' or from a HIGHER-LEVEL AGENT (another operator/dialog above you in the hierarchy). That higher agent may send a task and, if provided, a refined plan instead of the human client. Treat their request as the current authority for this dialog'''
         main.milana_base_3 = '''
 Your workflow:
 1. CREATE ONE EXECUTOR — Use the command "!!!create_executor!!!" followed by the task description. This creates "Ivan", an AI executor who will handle the current subtask.
@@ -270,8 +273,8 @@ The task:
     # 3. Add hierarchy information if limit is greater than 1
     if global_state.hierarchy_limit > 1: full_prompt += f"\n{main.hierarchy_limit_info} {current_level}/{global_state.hierarchy_limit}.\n"
     full_prompt += no_markdown_instruction + write_shortly_prompt
-    # mid-dialog client notes when deliver_user_messages is on (plain text reply, no answer_client)
-    if getattr(global_state, 'deliver_user_messages', False):
+    # mid-dialog client notes (optional; only when the client-messages note is enabled)
+    if getattr(global_state, 'deliver_user_messages', False) and client_messages_note:
         try:
             from cross_gpt import client_messages_operator_note
             full_prompt += client_messages_operator_note
@@ -295,7 +298,8 @@ The task:
             if tok not in global_state.skip_tools_keys)
         if hints:
             prompt += '\nModule hints:\n' + hints + '\n'
-    full_prompt += prompt + main.oper_anti_loop_text
+    full_prompt += prompt
+    if oper_anti_loop: full_prompt += main.oper_anti_loop_text
     if use_magical_prompt: full_prompt += main.oper_magical
     let_log(full_prompt)
     let_log(global_state.another_tools)
@@ -315,7 +319,8 @@ The task:
             func_role_text +
             make_exec_first +
             operator_role_text,
-            purpose='agent')
+            purpose='agent',
+            situational=situational_assessment)
     except:
         try:
             talk_prompt = ask_model(
@@ -325,7 +330,8 @@ The task:
                 func_role_text +
                 make_exec_first +
                 operator_role_text,
-                purpose='agent')
+                purpose='agent',
+                situational=situational_assessment)
         except: raise
     update_history(global_state.conversations, talk_prompt, operator_role_text)
     let_log("НАЧАЛЬНЫЙ ОТВЕТ МИЛАНЫ:")
@@ -353,7 +359,8 @@ The task:
             func_role_text +
             last_talk_prompt +
             operator_role_text,
-            purpose='agent')
+            purpose='agent',
+            situational=situational_assessment)
     except:
         history_for_model = start_dialog_history + text_cutter(history_for_model)
         try:
@@ -365,7 +372,8 @@ The task:
                 func_role_text +
                 last_talk_prompt +
                 operator_role_text,
-                purpose='agent')
+                purpose='agent',
+                situational=situational_assessment)
         except Exception as e:
             try:
                 talk_prompt = ask_model(
@@ -376,7 +384,8 @@ The task:
                     func_role_text +
                     text_cutter(last_talk_prompt) +
                     operator_role_text,
-                    purpose='agent')
+                    purpose='agent',
+                    situational=situational_assessment)
             except: raise
     let_log(f"[DBG_HISTORY_WRITE] target_chat={global_state.conversations - 1}, current_conv={global_state.conversations}")
     update_history(global_state.conversations - 1, last_talk_prompt, func_role_text)

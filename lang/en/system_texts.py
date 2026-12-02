@@ -359,6 +359,34 @@ gigo_label_best_idea = 'Best idea:\n'
 gigo_label_answer = 'Answer:\n'
 gigo_revise_prompt = 'Rewrite the following answer, improving its completeness, clarity, and relevance to the task. Preserve the structure (task, concept, plan). Respond only with the corrected version.\n\n'
 
+situational_assessment_instructions = '''Generate every message in the following format:
+1. Answer the preparatory questions, one sentence per answer, each on a new line:
+a) Who sent the last message, at what stage of the dialogue am I, and what happened immediately before this generation?
+b) At what stage is the task (and the plan, if provided)? What files and other working materials are available, in what state, and how are they related to the task?
+c) Additional context. What else must be taken into account when forming the next action or answer?
+d) What must be done to achieve the result? Are there enough details and capabilities, or is it necessary to get information, involve the executor, or clarify the task?
+e) What specific next step should be taken and what should the next generation produce: a reply to the user, a tool call, a message to the executor, or completion?
+f) What details, arguments, and results must go into the next output so that it advances the task?
+g) What result do I expect from the tool or the interlocutor I am addressing? What will let me continue the task?
+2. Write the marker --FINAL-- on a new line; the system cuts the answers at it — they are only needed to help create the final text.
+3. Write the final text, which is a tool call or a message to Ivan.
+Never invent information about system state, available tools, or other agents.'''
+
+ivan_situational_instructions = '''Generate every message in the following format:
+1. Answer the preparatory questions, one sentence per answer, each on a new line:
+a) Who sent the last message, at what stage of the work am I, and what happened immediately before this generation?
+b) At what stage is the subtask (and the plan, if provided)? What files and other working materials are available, in what state, and how are they related to the subtask?
+c) Additional context. What else must be taken into account when forming the next action or answer?
+d) What must be done to achieve the result? Are there enough details and capabilities, or is it necessary to get information, call a tool, or contact Milana?
+e) What specific next step should be taken and what should the next generation produce: a tool call, a message to Milana, or completion?
+f) What details, arguments, and results must go into the next output so that it advances the subtask?
+g) What result do I expect from the tool or from Milana? What will let me continue the subtask?
+2. Write the marker --FINAL-- on a new line; the system cuts the answers at it — they are only needed to help create the final text.
+3. Write the final text, which is a tool call or a message to Milana.
+Never invent information about system state, available tools, or other agents.'''
+
+final_marker = 'FINAL'
+
 class SystemTextContainer:
     def __init__(self):
         self.summarize_prompt = summarize_prompt
@@ -498,6 +526,9 @@ class SystemTextContainer:
         self.gigo_label_best_idea = gigo_label_best_idea
         self.gigo_label_answer = gigo_label_answer
         self.gigo_revise_prompt = gigo_revise_prompt
+        self.situational_assessment_instructions = situational_assessment_instructions
+        self.ivan_situational_instructions = ivan_situational_instructions
+        self.final_marker = final_marker
 
 def system_text_container():
     return SystemTextContainer()

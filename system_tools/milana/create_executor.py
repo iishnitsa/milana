@@ -37,6 +37,7 @@ from cross_gpt import (
     give_all_tools,
     use_librarian,
     cacher,
+    exec_anti_loop,
 )
 
 @cacher
@@ -173,7 +174,7 @@ You cannot invent new commands.
 Any typo or incorrect entry in the list is sufficient reason to output None.
 '''
         main.worker_base = '''
-You are an AI executor "Ivan". Perform tasks assigned by the curator — AI operator "Milana". Discuss each step, listen to comments. She monitors the execution.
+You are an AI executor "Ivan". Perform tasks assigned by the curator — AI operator "Milana". Discuss each step, listen to comments. She monitors the execution. The task (and, if provided, a plan) from Milana defines your current objective.
 '''
         main.worker_delegation_part = '''
 Only if the task is too complex and extensive, or if "Milana" is dissatisfied with the result after several attempts and hard work, call the task delegation command and describe the task in detail (with unambiguous interpretation, explanation of abbreviations if any), the problems, and the reason for dissatisfaction if any.
@@ -377,7 +378,7 @@ Personality:
         elif not need_info_available and not use_librarian:
             prompt += getattr(main, 'need_info_example_unavailable', '') or (
                 '\nCurrently internal_search / librarian is not available.\n')
-    prompt += main.exec_anti_loop_text
+    if exec_anti_loop: prompt += main.exec_anti_loop_text
     if use_magical_prompt: prompt += main.exec_magical
     # Optional: operator goal without GIGO plan (context only; concrete task is still create_executor arg)
     if give_operator_goal_to_executor:

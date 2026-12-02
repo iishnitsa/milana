@@ -391,18 +391,71 @@ def _check_and_reload_model():
 
 def _extract_think(text):
     """
-    Извлекает содержимое между <think> и </think> и возвращает (очищенный_текст, think_содержимое).
+    Извлекает содержимое think-блоков (тег-пара) и возвращает (очищенный_текст, think_содержимое).
     Если теги не найдены, возвращает (исходный_текст, None).
+
+    Поддерживаемые случаи:
+    - нормальная пара открывающий/закрывающий think-тег — think-содержимое
+      извлекается, ответ чистится;
+    - только закрывающий think-тег (модель не вывела открывающий) — содержимое
+      ДО закрывающего тега считается подготовкой и отбрасывается, содержимое
+      ПОСЛЕ него сохраняется;
+    - незакрытый открывающий think-тег — контент не теряется (остаётся в ответе),
+      фиксируется диагностика;
+    - несколько блоков — think-содержимое объединяется;
+    - некорректные последовательности (вложенные открывающие, лишние закрывающие)
+      обрабатываются без падения.
+    Пустой результат после чистки не возвращается: если в исходном тексте был
+    непустой контент, возвращается исходный текст (без потери ответа).
     """
     if not text:
         return text, None
-    pattern = re.compile(r'<think>(.*?)</think>', re.DOTALL | re.IGNORECASE)
-    match = pattern.search(text)
-    if match:
-        think_content = match.group(1).strip()
-        cleaned = pattern.sub('', text).strip()
-        return cleaned, think_content
-    return text, None
+    let_log(f"[think] raw model reply ({len(text)} chars):\n{text}")
+    tag_re = re.compile(r'<(/?)\s*think\s*>', re.IGNORECASE)
+    think_parts = []
+    cleaned_parts = []
+    pos = 0
+    inside = False
+    found = False
+    for m in tag_re.finditer(text):
+        is_close = bool(m.group(1))
+        seg = text[pos:m.start()]
+        if is_close:
+            if inside:
+                think_parts.append(seg)
+                inside = False
+            else:
+                # Закрывающий тег без открывающего: контент до него — подготовка,
+                # которую модель не пометила открывающим тегом. Отбрасываем.
+                let_log("[think] closing tag without opener — content before it discarded")
+                found = True
+            pos = m.end()
+        else:
+            if inside:
+                # Вложенный открывающий тег — некорректная последовательность;
+                # считаем его обычным текстом.
+                cleaned_parts.append(seg + m.group(0))
+            else:
+                cleaned_parts.append(seg)
+                inside = True
+                found = True
+            pos = m.end()
+    if inside:
+        # Незакрытый открывающий тег: контент не теряется — оставляем его в ответе.
+        let_log("[think] unclosed think tag — content kept in the reply")
+        cleaned_parts.append(text[pos:])
+    else:
+        cleaned_parts.append(text[pos:])
+    if not found:
+        return text, None
+    cleaned = ''.join(cleaned_parts).strip()
+    think_content = '\n'.join(p.strip() for p in think_parts if p.strip()) or None
+    if not cleaned and text.strip():
+        # Весь ответ ушёл в think/подготовку — не возвращаем пустую строку,
+        # чтобы не терять ответ и не запускать пустые ретраи.
+        let_log("[think] nothing left after cleaning — original reply kept")
+        return text.strip(), think_content
+    return cleaned, think_content
 
 import traceback
 
